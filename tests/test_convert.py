@@ -8,6 +8,7 @@ import io
 import os
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -45,6 +46,32 @@ def test_validation_failure_returns_error_without_writing(monkeypatch, tmp_path,
 
     assert convert.main() == 1
     assert not output_path.exists()
+
+
+def test_cli_preserves_rate_precision_until_chf_rounding(monkeypatch, tmp_path, data):
+    import convert
+
+    input_path = tmp_path / "input.xml"
+    input_path.touch()
+    output_path = tmp_path / "output.xml"
+    data.positions[0].position_value = 1
+    monkeypatch.setattr(convert, "parse", lambda _path: data)
+    monkeypatch.setattr(convert, "_download_xsd", lambda: None)
+    monkeypatch.setattr(convert, "_validate", lambda _root: True)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "convert.py",
+            str(input_path),
+            str(output_path),
+            "--eur-chf-rate",
+            "0.934999999999999999",
+        ],
+    )
+
+    assert convert.main() == 0
+    assert ET.parse(output_path).getroot().get("totalTaxValue") == "0.93"
 
 
 def test_download_xsd_replaces_cached_copy(monkeypatch, tmp_path):
@@ -502,3 +529,56 @@ def test_unusable_xsd_fails_validation(monkeypatch, tmp_path, capsys, content):
 
     assert not convert._validate(ET.Element("unused"))
     assert "unusable" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("output_arg", "pdf_arg"),
+    [
+        ("input.xml", None),
+        ("output.xml", "input.xml"),
+        ("output.xml", "output.xml"),
+        ("sub/../input.xml", None),
+        ("hardlink.xml", None),
+        ("output.xml", "dangling.pdf"),
+    ],
+    ids=[
+        "input-output",
+        "input-pdf",
+        "output-pdf",
+        "dotdot-alias",
+        "hardlink-alias",
+        "dangling-symlink-alias",
+    ],
+)
+def test_colliding_cli_paths_fail_before_download_or_writes(
+    monkeypatch, tmp_path, capsys, output_arg, pdf_arg
+):
+    import convert
+
+    (tmp_path / "sub").mkdir()
+    input_path = tmp_path / "input.xml"
+    input_path.write_text("<original/>", encoding="utf-8")
+    output_path = tmp_path / "output.xml"
+    try:
+        if output_arg == "hardlink.xml":
+            os.link(input_path, tmp_path / output_arg)
+        if pdf_arg == "dangling.pdf":
+            (tmp_path / pdf_arg).symlink_to(output_path)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"filesystem does not support link test: {exc}")
+
+    argv = ["convert.py", str(input_path), str(tmp_path / output_arg)]
+    if pdf_arg is not None:
+        argv.extend(["--barcode-pdf", str(tmp_path / pdf_arg)])
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("should not download or parse on path collision")
+
+    monkeypatch.setattr(convert, "_download_xsd", fail_if_called)
+    monkeypatch.setattr(convert, "parse", fail_if_called)
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert convert.main() == 1
+    assert "must be different" in capsys.readouterr().err
+    assert input_path.read_text(encoding="utf-8") == "<original/>"
+    assert not output_path.exists()

@@ -86,7 +86,12 @@ In IBKR Client Portal, create a **FlexQuery** covering the full tax year for
 | **Conversion Rates** | Daily currency-to-EUR rates. |
 
 Trades are not required and are not used to infer dividend entitlements.
-Partial-year exports and multi-statement files are rejected.
+The converter rejects partial-year exports, multiple statements, non-EUR base
+currencies and cash settlements outside the tax year. Include both Open Positions
+and Cash Transactions even if one is empty: a missing section cannot be
+distinguished from an incomplete export.
+
+Use distinct paths for the FlexQuery input, XML output and optional barcode PDF.
 
 The bundled `data/Tax.xml` sample has no security dividends; to try historical
 dividend accrual matching, run:
