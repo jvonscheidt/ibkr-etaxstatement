@@ -1,5 +1,6 @@
 """Resolve cash payments to explicitly reported, unambiguous entitlements."""
 
+from collections.abc import Iterable
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -52,25 +53,41 @@ def match_entitlement(
     transactions: list[CashTransaction], accruals: list[DividendAccrual]
 ) -> DividendAccrual:
     tx = transactions[0]
-    adjustment = any(
-        (t.tx_type == "Withholding Tax" and t.amount > 0)
-        or (t.tx_type in DIVIDEND_TYPES and t.amount < 0)
+    context = f"{tx.isin} on {tx.settle_date.isoformat()} ({tx.currency})"
+
+    def unique_identifier[T](field: str, values: Iterable[T | None]) -> T | None:
+        present = {value for value in values if value}
+        if len(present) > 1:
+            raise ValueError(f"Conflicting {field} in cash transactions for {context}")
+        return next(iter(present), None)
+
+    conid = unique_identifier("conid", (t.conid for t in transactions))
+    action_id = unique_identifier("actionID", (t.action_id for t in transactions))
+    model = unique_identifier("model", (t.model for t in transactions))
+    ex_date = unique_identifier("exDate", (t.ex_date for t in transactions))
+    adjustments = [
+        t
         for t in transactions
-    )
+        if (t.tx_type == "Withholding Tax" and t.amount > 0)
+        or (t.tx_type in DIVIDEND_TYPES and t.amount < 0)
+    ]
     candidates = []
     for accrual in accruals:
-        if accrual.isin != tx.isin or accrual.model != tx.model:
+        if accrual.isin != tx.isin or accrual.model != (model or ""):
             continue
-        if tx.conid and accrual.conid != tx.conid:
+        if conid and accrual.conid != conid:
             continue
-        if tx.action_id and accrual.action_id and tx.action_id != accrual.action_id:
+        if action_id and accrual.action_id and action_id != accrual.action_id:
             continue
-        if tx.ex_date and accrual.ex_date != tx.ex_date:
+        if ex_date and accrual.ex_date != ex_date:
             continue
-        shared_action = bool(tx.action_id and tx.action_id == accrual.action_id)
-        if adjustment and not (shared_action or tx.ex_date):
+        shared_action = bool(action_id and action_id == accrual.action_id)
+        if any(
+            not ((t.action_id and t.action_id == accrual.action_id) or t.ex_date)
+            for t in adjustments
+        ):
             continue
-        if not (shared_action or tx.ex_date or accrual.pay_date == tx.settle_date):
+        if not (shared_action or ex_date or accrual.pay_date == tx.settle_date):
             continue
         candidates.append(accrual)
 
@@ -96,7 +113,6 @@ def match_entitlement(
         )
         for a in candidates
     }
-    context = f"{tx.isin} on {tx.settle_date.isoformat()} ({tx.currency})"
     if len(entitlements) != 1:
         reason = "Missing" if not entitlements else "Ambiguous"
         raise ValueError(

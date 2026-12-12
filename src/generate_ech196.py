@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 import warnings
 import xml.etree.ElementTree as ET
@@ -207,6 +206,12 @@ def _statement_period(data: IBKRData) -> tuple[date, date]:
             "IBKR export must cover one full calendar year "
             f"({expected_from.isoformat()} through {expected_to.isoformat()})"
         )
+    for tx in data.cash_transactions:
+        if not period_from <= tx.settle_date <= period_to:
+            raise ValueError(
+                f"{tx.tx_type} settlement date {tx.settle_date} is outside the "
+                f"statement period ({period_from} through {period_to})"
+            )
     return period_from, period_to
 
 
@@ -580,7 +585,9 @@ def _build_liabilities(data: IBKRData, country: str) -> ET.Element:
     return list_el
 
 
-def build(data: IBKRData, eur_chf_override: float | None = None) -> ET.Element:
+def build(
+    data: IBKRData, eur_chf_override: Decimal | float | None = None
+) -> ET.Element:
     """
     Build the complete eCH-196 XML element tree.
 
@@ -594,10 +601,11 @@ def build(data: IBKRData, eur_chf_override: float | None = None) -> ET.Element:
 
     valuation_fx_rates = data.fx_rates
     if eur_chf_override is not None:
-        if not math.isfinite(eur_chf_override) or eur_chf_override <= 0:
+        override = Decimal(str(eur_chf_override))
+        if not override.is_finite() or override <= 0:
             raise ValueError("EUR-to-CHF valuation rate must be finite and positive")
         # Inject a synthetic CHF→EUR rate for the statement year-end.
-        chf_eur = Decimal(1) / Decimal(str(eur_chf_override))
+        chf_eur = Decimal(1) / override
         valuation_fx_rates = dict(data.fx_rates)
         valuation_fx_rates[(year_end, "CHF", "EUR")] = chf_eur
 

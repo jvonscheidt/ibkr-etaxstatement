@@ -393,6 +393,14 @@ class TestBuild:
         with pytest.raises(ValueError, match="full calendar year"):
             build(data)
 
+    @pytest.mark.parametrize("day", [date(2024, 12, 31), date(2026, 1, 1)])
+    def test_out_of_period_settlement_is_rejected(self, data, day):
+        data.period_from = date(2025, 1, 1)
+        data.period_to = date(2025, 12, 31)
+        data.cash_transactions[0].settle_date = day
+        with pytest.raises(ValueError, match=f"{day} is outside the statement period"):
+            build(data)
+
     def test_cash_and_debit_interest_round_half_up(self, data):
         from dataclasses import replace
 

@@ -25,6 +25,8 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
+from decimal import Decimal, InvalidOperation
+from itertools import combinations
 from pathlib import Path
 from xml.dom import minidom
 from xml.parsers.expat import ExpatError
@@ -202,6 +204,39 @@ def _validate(root: ET.Element) -> bool:
         return False
 
 
+def _parse_rate(value: str) -> Decimal:
+    try:
+        return Decimal(value)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError(f"Invalid exchange rate: {value!r}") from exc
+
+
+def _paths_collide(first: Path, second: Path) -> bool:
+    if first.resolve() == second.resolve():
+        return True
+    try:
+        return first.samefile(second)
+    except FileNotFoundError:
+        return False
+
+
+def _check_path_collisions(
+    input_path: Path, output_path: Path, pdf_path: Path | None
+) -> str | None:
+    targets = [("input", input_path), ("XML output", output_path)]
+    if pdf_path is not None:
+        targets.append(("barcode PDF", pdf_path))
+    for (first_label, first_path), (second_label, second_path) in combinations(
+        targets, 2
+    ):
+        if _paths_collide(first_path, second_path):
+            return (
+                f"{first_label} and {second_label} paths must be different: "
+                f"{first_path} and {second_path}"
+            )
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -211,7 +246,7 @@ def main() -> int:
     parser.add_argument("output", help="Path for the generated eCH-196 XML file")
     parser.add_argument(
         "--eur-chf-rate",
-        type=float,
+        type=_parse_rate,
         default=None,
         metavar="RATE",
         help="Override EUR→CHF exchange rate for year-end valuations",
@@ -225,8 +260,16 @@ def main() -> int:
     args = parser.parse_args()
 
     input_path = Path(args.input)
+    output_path = Path(args.output)
+    pdf_path = Path(args.barcode_pdf) if args.barcode_pdf else None
+
     if not input_path.exists():
         print(f"Error: input file not found: {input_path}", file=sys.stderr)
+        return 1
+
+    collision_error = _check_path_collisions(input_path, output_path, pdf_path)
+    if collision_error is not None:
+        print(f"Error: {collision_error}", file=sys.stderr)
         return 1
 
     _download_xsd()
@@ -254,12 +297,11 @@ def main() -> int:
         print("Error: XSD validation failed; no output was written.", file=sys.stderr)
         return 1
 
-    output_path = Path(args.output)
     xml_content = '<?xml version="1.0" encoding="UTF-8"?>\n' + serialize(root)
     output_path.write_text(xml_content, encoding="utf-8")
     print(f"Written:   {output_path}")
 
-    if args.barcode_pdf:
+    if pdf_path is not None:
         try:
             from src.generate_barcode_pdf import generate_barcode_pdf
         except ImportError as exc:
@@ -269,7 +311,6 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-        pdf_path = Path(args.barcode_pdf)
         print("Generating barcode PDF...")
         generate_barcode_pdf(output_path, pdf_path)
 

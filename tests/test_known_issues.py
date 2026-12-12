@@ -112,6 +112,7 @@ def test_dividends_are_parsed(tmp_path):
     # DA-1 foreign WHT flow through for distributing securities.
     xml = """<FlexQueryResponse><FlexStatements><FlexStatement>
       <AccountInformation accountId="U1" name="A B" state="CH-ZH" currency="EUR"/>
+      <OpenPositions/>
       <CashTransactions>
         <CashTransaction type="Dividends" isin="X4" symbol="S" currency="USD"
                          amount="50" settleDate="15/06/2025"/>

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from datetime import date
+from decimal import Decimal
 
 import pytest
 
-from src.parse_ibkr import _date, _float, _parse_account, parse
+from src.parse_ibkr import _date, _parse_account, parse
 
 from .conftest import TAX_XML
 
@@ -26,17 +27,6 @@ class TestDateParsing:
     def test_invalid_returns_none(self):
         assert _date("2025-12-31") is None  # ISO format is not accepted
         assert _date("garbage") is None
-
-
-class TestFloatParsing:
-    def test_valid(self):
-        assert _float("3000.55") == pytest.approx(3000.55)
-
-    def test_empty_is_zero(self):
-        assert _float("") == 0.0
-
-    def test_invalid_is_zero(self):
-        assert _float("N/A") == 0.0
 
 
 class TestAccountParsing:
@@ -118,23 +108,31 @@ class TestParseRealFile:
         assert "Deposits/Withdrawals" not in types
 
     def test_fx_rates_present(self, parsed):
-        assert parsed.fx_rates[(date(2025, 12, 31), "CHF", "EUR")] == pytest.approx(
-            1.074
-        )
-        assert parsed.fx_rates[(date(2025, 12, 31), "USD", "EUR")] == pytest.approx(
-            0.85135
-        )
+        assert parsed.fx_rates[(date(2025, 12, 31), "CHF", "EUR")] == Decimal("1.074")
+        assert parsed.fx_rates[(date(2025, 12, 31), "USD", "EUR")] == Decimal("0.85135")
 
     def test_statement_period_is_parsed(self, parsed):
         assert parsed.period_from == date(2025, 1, 1)
         assert parsed.period_to == date(2025, 12, 31)
 
 
-def _parse_statement(tmp_path, body: str):
+def _parse_statement(
+    tmp_path,
+    body: str = "",
+    *,
+    currency: str = "EUR",
+    include_empty_sections: bool = True,
+):
+    sections = body
+    if include_empty_sections:
+        if "<OpenPositions" not in body:
+            sections = "<OpenPositions/>\n" + sections
+        if "<CashTransactions" not in body:
+            sections = sections + "\n<CashTransactions/>"
     xml = f"""<FlexQueryResponse><FlexStatements>
       <FlexStatement fromDate="01/01/2025" toDate="31/12/2025">
-      <AccountInformation accountId="U1" name="A B" state="CH-ZH" currency="EUR"/>
-      {body}
+      <AccountInformation accountId="U1" name="A B" state="CH-ZH" currency="{currency}"/>
+      {sections}
     </FlexStatement></FlexStatements></FlexQueryResponse>"""
     f = tmp_path / "mini.xml"
     f.write_text(xml, encoding="utf-8")
@@ -199,7 +197,7 @@ def test_summary_cash_rows_are_not_counted_twice(tmp_path):
         "Broker Interest Received", levelOfDetail="SUMMARY"
     )
     parsed = _parse_statement(tmp_path, f"<CashTransactions>{rows}</CashTransactions>")
-    assert [tx.amount for tx in parsed.cash_transactions] == [10.0]
+    assert [tx.amount for tx in parsed.cash_transactions] == [Decimal("10")]
 
 
 def test_summary_only_cash_rows_are_rejected(tmp_path):
@@ -255,6 +253,7 @@ def test_invalid_cash_transaction_fields_are_rejected(
     cash_xml = ET.tostring(cash_transaction, encoding="unicode")
     xml = f"""<FlexQueryResponse><FlexStatements><FlexStatement>
       <AccountInformation accountId="U1" name="A B" state="CH-ZH" currency="EUR"/>
+      <OpenPositions/>
       <CashTransactions>{cash_xml}</CashTransactions>
     </FlexStatement></FlexStatements></FlexQueryResponse>"""
     path = tmp_path / "invalid.xml"
@@ -290,3 +289,64 @@ def test_missing_account_information_is_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="No AccountInformation"):
         parse(str(path))
+
+
+@pytest.mark.parametrize("currency", ["USD", "CHF", ""])
+def test_non_eur_account_currency_is_rejected(tmp_path, currency):
+    with pytest.raises(ValueError, match="only EUR base currency"):
+        _parse_statement(tmp_path, currency=currency)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("<CashTransactions/>", "No OpenPositions section"),
+        ("<OpenPositions/>", "No CashTransactions section"),
+        ("", "No OpenPositions section"),
+    ],
+)
+def test_missing_required_sections_are_rejected(tmp_path, body, message):
+    with pytest.raises(ValueError, match=message):
+        _parse_statement(tmp_path, body, include_empty_sections=False)
+
+
+def test_explicitly_empty_required_sections_are_accepted(tmp_path):
+    parsed = _parse_statement(
+        tmp_path,
+        "<OpenPositions/><CashTransactions/>",
+        include_empty_sections=False,
+    )
+    assert parsed.positions == []
+    assert parsed.cash_transactions == []
+
+
+def test_high_precision_numeric_fields_preserve_decimal_precision(tmp_path):
+    body = """<OpenPositions>
+      <OpenPosition levelOfDetail="SUMMARY" isin="IE0000000001" symbol="ETF1"
+        description="Test ETF" currency="USD" reportDate="31/12/2025"
+        fxRateToBase="0.851351234567890123" position="12.34567890123456789"
+        markPrice="123.4567890123456789" positionValue="1524.157875323883675019"/>
+    </OpenPositions>
+    <CashTransactions>
+      <CashTransaction levelOfDetail="DETAIL" type="Broker Interest Received"
+        currency="USD" settleDate="15/06/2025"
+        fxRateToBase="0.912345678901234567" amount="98.76543210987654321"/>
+    </CashTransactions>
+    <ConversionRates>
+      <ConversionRate reportDate="31/12/2025" fromCurrency="CHF" toCurrency="EUR"
+        rate="1.074123456789012345"/>
+    </ConversionRates>"""
+    parsed = _parse_statement(tmp_path, body, include_empty_sections=False)
+
+    position = parsed.positions[0]
+    assert position.fx_rate_to_base == Decimal("0.851351234567890123")
+    assert position.quantity == Decimal("12.34567890123456789")
+    assert position.mark_price == Decimal("123.4567890123456789")
+    assert position.position_value == Decimal("1524.157875323883675019")
+
+    cash_tx = parsed.cash_transactions[0]
+    assert cash_tx.fx_rate_to_base == Decimal("0.912345678901234567")
+    assert cash_tx.amount == Decimal("98.76543210987654321")
+
+    fx_rate = parsed.fx_rates[(date(2025, 12, 31), "CHF", "EUR")]
+    assert fx_rate == Decimal("1.074123456789012345")

@@ -126,6 +126,31 @@ def test_withholding_missing_an_identifier_stays_on_its_dividend(
     assert payments[0].get("name") is None
 
 
+def test_grouped_withholding_supplies_missing_dividend_identifier(entitlement_data):
+    entitlement_data.cash_transactions[0] = replace(
+        entitlement_data.cash_transactions[0], action_id=""
+    )
+    entitlement_data.cash_transactions[1] = replace(
+        entitlement_data.cash_transactions[1], conid="", ex_date=None
+    )
+    entitlement_data.dividend_accruals.append(
+        replace(
+            entitlement_data.dividend_accruals[0],
+            action_id="2002",
+            quantity=Decimal("20.004"),
+        )
+    )
+
+    root = build(entitlement_data)
+
+    payments = _payments(root)
+    assert len(payments) == 2
+    assert payments[0].get("amount") == "40.00"
+    assert payments[0].get("quantity") == "10.002"
+    assert payments[0].get("exDate") == "2025-06-01"
+    assert payments[0].get("lumpSumTaxCreditAmount") == _chf(6 * 0.85 / 1.07)
+
+
 def test_withholding_with_a_conflicting_identifier_is_not_attached(entitlement_data):
     entitlement_data.dividend_accruals.append(
         replace(entitlement_data.dividend_accruals[0], action_id="2002")
@@ -269,6 +294,42 @@ def test_conflicting_cash_metadata_does_not_match(entitlement_data, attribute, v
     )
 
     with pytest.raises(ValueError, match="Missing dividend entitlement"):
+        build(entitlement_data)
+
+
+@pytest.mark.parametrize(
+    "attribute,missing,conflict",
+    [
+        ("action_id", "", "2002"),
+        ("conid", "", "another-listing"),
+        ("model", "", "another-model"),
+        ("ex_date", None, date(2025, 5, 1)),
+    ],
+)
+def test_grouped_withholding_identifier_conflicting_with_accrual_is_rejected(
+    entitlement_data, attribute, missing, conflict
+):
+    entitlement_data.cash_transactions[0] = replace(
+        entitlement_data.cash_transactions[0], **{attribute: missing}
+    )
+    entitlement_data.cash_transactions[1] = replace(
+        entitlement_data.cash_transactions[1], **{attribute: conflict}
+    )
+
+    with pytest.raises(ValueError, match="Missing dividend entitlement"):
+        build(entitlement_data)
+
+
+def test_grouped_withholding_rows_with_conflicting_identifiers_are_rejected(
+    entitlement_data,
+):
+    entitlement_data.cash_transactions[0] = replace(
+        entitlement_data.cash_transactions[0], action_id=""
+    )
+    tax = entitlement_data.cash_transactions[1]
+    entitlement_data.cash_transactions.append(replace(tax, action_id="2002", amount=-1))
+
+    with pytest.raises(ValueError, match="Conflicting actionID"):
         build(entitlement_data)
 
 
