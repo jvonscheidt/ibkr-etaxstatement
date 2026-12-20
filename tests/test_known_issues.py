@@ -110,7 +110,8 @@ def test_dividend_wht_aggregates_into_correct_totals():
 def test_dividends_are_parsed(tmp_path):
     # Bug #2 (fixed): 'Dividends' must be captured so dividend income and its
     # DA-1 foreign WHT flow through for distributing securities.
-    xml = """<FlexQueryResponse><FlexStatements><FlexStatement>
+    xml = """<FlexQueryResponse><FlexStatements>
+    <FlexStatement fromDate="01/01/2025" toDate="31/12/2025">
       <AccountInformation accountId="U1" name="A B" state="CH-ZH" currency="EUR"/>
       <OpenPositions/>
       <CashTransactions>

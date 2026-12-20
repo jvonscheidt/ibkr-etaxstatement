@@ -86,7 +86,8 @@ In IBKR Client Portal, create a **FlexQuery** covering the full tax year for
 | **Conversion Rates** | Daily currency-to-EUR rates. |
 
 Trades are not required and are not used to infer dividend entitlements.
-The converter rejects partial-year exports, multiple statements, non-EUR base
+The statement must include `fromDate` and `toDate` for the full calendar year.
+The converter rejects multiple statements, conflicting account IDs, non-EUR base
 currencies and cash settlements outside the tax year. Include both Open Positions
 and Cash Transactions even if one is empty: a missing section cannot be
 distinguished from an incomplete export.
@@ -110,7 +111,8 @@ python convert.py tests/fixtures/dividend_accruals.xml output.xml
   payments, so it is preserved in payment annotations with a warning.
 - **Strict fail-fast validation:** Rather than silently dropping data, the
   converter stops with an error on open positions without an ISIN (e.g. options
-  or futures), bond interest, `871(m) Withholding`, dividends without an ISIN,
-  or missing/conflicting dividend accrual records.
+  or futures), bond interest, `871(m) Withholding`, dividends or identifiable
+  security withholding without an ISIN, or missing/conflicting dividend accrual
+  records.
 - **Unmatched Swiss withholding:** Emits a warning so you can confirm the
   A/B revenue classification manually.
