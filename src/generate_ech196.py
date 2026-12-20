@@ -15,6 +15,7 @@ from .dividend_entitlements import (
     linked_income_keys,
     match_entitlement,
     payment_key,
+    reconcile_income_groups,
 )
 from .parse_ibkr import CashTransaction, DividendAccrual, IBKRData, OpenPosition
 
@@ -354,8 +355,13 @@ def _build_security_payments(
     accruals: list[DividendAccrual],
 ) -> None:
     """Emit currency-specific income and signed withholding adjustments."""
-    income_keys = {payment_key(tx) for tx in income_txs}
-    keyed = [(payment_key(tx), tx) for tx in income_txs]
+    groups = reconcile_income_groups(income_txs, accruals)
+    income_keys = set(groups)
+    income = {
+        key: sum((Decimal(str(tx.amount)) for tx in txs), Decimal(0))
+        for key, txs in groups.items()
+    }
+    withholding: dict[PaymentKey, Decimal] = {}
     # Income keys whose Swiss tax was charged, or refunded, by a linked tax row.
     charged: set[PaymentKey] = set()
     refunded: set[PaymentKey] = set()
@@ -365,26 +371,18 @@ def _build_security_payments(
         linked = linked_income_keys(tx, income_keys)
         same_currency = [k for k in linked if k[1] == key[1]]
         # Tax shares its income's payment line only within one currency.
-        keyed.append((same_currency[0] if len(same_currency) == 1 else key, tx))
+        if len(same_currency) == 1:
+            key = same_currency[0]
+        groups.setdefault(key, []).append(tx)
+        withholding[key] = withholding.get(key, Decimal(0)) - Decimal(str(tx.amount))
         (refunded if tx.amount > 0 else charged).update(linked)
         if tx.amount < 0:
             unmatched_tax |= not linked
             ambiguous_tax |= len(linked) > 1
 
-    groups: dict[PaymentKey, list[CashTransaction]] = {}
-    for key, tx in keyed:
-        groups.setdefault(key, []).append(tx)
     entitlements = {
         key: match_entitlement(txs, accruals) for key, txs in groups.items()
     }
-    income: dict[PaymentKey, Decimal] = {}
-    withholding: dict[PaymentKey, Decimal] = {}
-    for key, tx in keyed:
-        amount = Decimal(str(tx.amount))
-        if tx.tx_type == "Withholding Tax":
-            withholding[key] = withholding.get(key, Decimal(0)) - amount
-        else:
-            income[key] = income.get(key, Decimal(0)) + amount
 
     swiss = sec_el.get("country") == "CH"
     if swiss and unmatched_tax:
@@ -409,7 +407,7 @@ def _build_security_payments(
             stacklevel=2,
         )
 
-    for key in sorted(income.keys() | withholding.keys()):
+    for key in sorted(groups):
         pay_date, currency = key[:2]
         entitlement = entitlements[key]
         gross = income.get(key, Decimal(0))
