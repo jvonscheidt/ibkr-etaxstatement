@@ -20,7 +20,9 @@ TaxMe) via *"Steuerausweis importieren"*.
 - Converts EUR/USD holdings and income to **CHF**, with an optional override
   for the official ESTV year-end rate (*Jahresendkurs*).
 - Preserves fractional shares and historical dividend entitlement quantities
-  (including securities sold before year-end).
+  (including securities sold before year-end). Since v0.6.0, split dividend
+  payments are checked together against the same accrual, even when one row
+  omits an optional identifier.
 - Separates Swiss withholding claims from foreign withholding (for **DA-1**
   review) and reports margin interest as deductible debt interest.
 
@@ -33,7 +35,7 @@ private capital gains are tax-exempt and have no eCH-0196 field.
 
 Download `ibkr-etaxstatement.exe` from the
 [latest release](https://github.com/jvonscheidt/ibkr-etaxstatement/releases/latest)
-(or via WinGet once accepted):
+or install via WinGet:
 
 ```powershell
 winget install --id jvonscheidt.ibkr-etaxstatement --exact
