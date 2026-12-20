@@ -103,7 +103,12 @@ def _security_country(isin: str, issuer_country: str) -> str:
     return isin[:2].upper() if len(isin) >= 2 and isin[:2].isalpha() else "XX"
 
 
-def _fx_to_chf(currency: str, ref_date: date, fx_rates: dict) -> Decimal:
+def _fx_to_chf(
+    currency: str,
+    ref_date: date,
+    fx_rates: dict,
+    eur_chf_override: Decimal | None = None,
+) -> Decimal:
     """
     Return the exchange rate: 1 unit of `currency` = X CHF.
 
@@ -126,16 +131,16 @@ def _fx_to_chf(currency: str, ref_date: date, fx_rates: dict) -> Decimal:
                 return r if isinstance(r, Decimal) else Decimal(str(r))
         return None
 
+    cur_eur = Decimal(1) if currency == "EUR" else _rate(currency, "EUR")
+    if cur_eur is None:
+        raise ValueError(f"No {currency}→EUR rate found near {ref_date}")
+    if eur_chf_override is not None:
+        # Taking the reciprocal twice can move an exact half-cent below the tie.
+        return cur_eur * eur_chf_override
+
     chf_eur = _rate("CHF", "EUR")
     if chf_eur is None or chf_eur == 0:
         raise ValueError(f"No CHF→EUR rate found near {ref_date}")
-
-    if currency == "EUR":
-        return Decimal(1) / chf_eur
-
-    cur_eur = _rate(currency, "EUR")
-    if cur_eur is None:
-        raise ValueError(f"No {currency}→EUR rate found near {ref_date}")
     return cur_eur / chf_eur
 
 
@@ -217,7 +222,7 @@ def _statement_period(data: IBKRData) -> tuple[date, date]:
 
 
 def _build_securities(
-    data: IBKRData, year_end: date, valuation_fx_rates: dict
+    data: IBKRData, year_end: date, eur_chf_override: Decimal | None
 ) -> ET.Element:
     """Build holdings and income once per ISIN, including closed securities."""
     list_el = ET.Element(_q("listOfSecurities"))
@@ -241,24 +246,22 @@ def _build_securities(
 
     for idx, positions in enumerate(positions_by_isin.values(), start=1):
         pos = positions[0]
-        rate = _fx_to_chf(pos.currency, year_end, valuation_fx_rates)
+        rate = _fx_to_chf(pos.currency, year_end, data.fx_rates, eur_chf_override)
         quantity = sum((Decimal(str(p.quantity)) for p in positions), Decimal(0))
         # Express multiple listings in the first listing's currency, preserving
         # their combined CHF value rather than duplicating their cash flows.
-        balance = sum(
-            (
-                (
-                    Decimal(str(p.position_value))
-                    if p.currency == pos.currency
-                    else Decimal(str(p.position_value))
-                    * _fx_to_chf(p.currency, year_end, valuation_fx_rates)
-                    / rate
+        balance = Decimal(0)
+        other_chf = Decimal(0)
+        for listing in positions:
+            value = Decimal(str(listing.position_value))
+            if listing.currency == pos.currency:
+                balance += value
+            else:
+                other_chf += value * _fx_to_chf(
+                    listing.currency, year_end, data.fx_rates, eur_chf_override
                 )
-                for p in positions
-            ),
-            Decimal(0),
-        )
-        chf_value = _round_chf(balance * rate)
+        chf_value = balance * rate + other_chf
+        balance += other_chf / rate
 
         sec_attrs = {
             "positionId": str(idx),
@@ -597,17 +600,13 @@ def build(
     period_from, year_end = _statement_period(data)
     tax_period = str(year_end.year)
 
-    valuation_fx_rates = data.fx_rates
+    override = None
     if eur_chf_override is not None:
         override = Decimal(str(eur_chf_override))
         if not override.is_finite() or override <= 0:
             raise ValueError("EUR-to-CHF valuation rate must be finite and positive")
-        # Inject a synthetic CHF→EUR rate for the statement year-end.
-        chf_eur = Decimal(1) / override
-        valuation_fx_rates = dict(data.fx_rates)
-        valuation_fx_rates[(year_end, "CHF", "EUR")] = chf_eur
 
-    sec_list = _build_securities(data, year_end, valuation_fx_rates)
+    sec_list = _build_securities(data, year_end, override)
     bank_country = _bank_country(data.account.ib_entity)
     ba_list = _build_bank_accounts(data, bank_country)
     li_list = _build_liabilities(data, bank_country)

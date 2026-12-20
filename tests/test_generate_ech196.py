@@ -167,6 +167,33 @@ class TestBuild:
         # 3000 EUR * 0.90 = 2700.00 CHF
         assert float(tax_value.get("value")) == pytest.approx(2700.00, abs=0.01)
 
+    @pytest.mark.parametrize(
+        ("currency", "balance", "expected"),
+        [("EUR", 101, "94.44"), ("USD", 202, "94.44"), ("CHF", 101, "101.00")],
+    )
+    def test_override_preserves_half_cent_valuations(
+        self, data, currency, balance, expected
+    ):
+        position = data.positions[0]
+        position.currency = currency
+        position.position_value = balance
+        data.fx_rates = {(YEAR_END, "USD", "EUR"): Decimal("0.5")}
+
+        root = build(data, eur_chf_override=Decimal("0.935"))
+
+        assert root.get("totalTaxValue") == expected
+
+    def test_mixed_listings_round_the_combined_chf_value_once(self, data):
+        from dataclasses import replace
+
+        eur = replace(data.positions[0], position_value=Decimal("50"))
+        chf = replace(eur, currency="CHF", position_value=Decimal("1.95"))
+        data.positions = [eur, chf]
+
+        root = build(data, eur_chf_override=Decimal("0.9311"))
+
+        assert root.get("totalTaxValue") == "48.51"
+
     def test_eur_chf_override_does_not_mutate_input(self, data):
         original_rates = dict(data.fx_rates)
 
