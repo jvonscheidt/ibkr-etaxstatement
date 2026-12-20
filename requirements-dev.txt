@@ -4,5 +4,5 @@
 black==26.12.0
 pymupdf==2.3
 pytest==9.2.0
-ruff==0.17.6
+ruff==0.17.7
 zxing-cpp==3.2.2
