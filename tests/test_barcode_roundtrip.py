@@ -17,7 +17,7 @@ import zlib
 
 import pytest
 
-fitz = pytest.importorskip("fitz", reason="PyMuPDF required to render the PDF")
+pymupdf = pytest.importorskip("pymupdf", reason="PyMuPDF required to render the PDF")
 zxingcpp = pytest.importorskip("zxingcpp", reason="zxing-cpp required to decode PDF417")
 pytest.importorskip("pdf417gen", reason="pdf417gen required to encode barcodes")
 pytest.importorskip("reportlab", reason="reportlab required to draw the PDF")
@@ -39,7 +39,7 @@ def _decode_segments(pdf_path) -> list[bytes]:
     descending x to recover encode order before concatenating.
     """
     ordered: list[dict] = []
-    with fitz.open(str(pdf_path)) as doc:
+    with pymupdf.open(str(pdf_path)) as doc:
         for page in doc:
             pix = page.get_pixmap(dpi=300)
             img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
@@ -102,7 +102,7 @@ def test_pdf_has_portrait_statement_then_rotated_barcode_sheet(tmp_path):
     )
     generate_barcode_pdf(xml_path, pdf_path)
 
-    with fitz.open(str(pdf_path)) as doc:
+    with pymupdf.open(str(pdf_path)) as doc:
         rotations = [page.rotation for page in doc]
 
     assert (

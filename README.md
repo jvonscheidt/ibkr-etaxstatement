@@ -20,7 +20,9 @@ TaxMe) via *"Steuerausweis importieren"*.
 - Converts EUR/USD holdings and income to **CHF**, with an optional override
   for the official ESTV year-end rate (*Jahresendkurs*).
 - Preserves fractional shares and historical dividend entitlement quantities
-  (including securities sold before year-end).
+  (including securities sold before year-end). Since v0.6.0, split dividend
+  payments are checked together against the same accrual, even when one row
+  omits an optional identifier.
 - Separates Swiss withholding claims from foreign withholding (for **DA-1**
   review) and reports margin interest as deductible debt interest.
 
@@ -33,7 +35,7 @@ private capital gains are tax-exempt and have no eCH-0196 field.
 
 Download `ibkr-etaxstatement.exe` from the
 [latest release](https://github.com/jvonscheidt/ibkr-etaxstatement/releases/latest)
-(or via WinGet once accepted):
+or install via WinGet:
 
 ```powershell
 winget install --id jvonscheidt.ibkr-etaxstatement --exact
@@ -86,7 +88,8 @@ In IBKR Client Portal, create a **FlexQuery** covering the full tax year for
 | **Conversion Rates** | Daily currency-to-EUR rates. |
 
 Trades are not required and are not used to infer dividend entitlements.
-The converter rejects partial-year exports, multiple statements, non-EUR base
+The statement must include `fromDate` and `toDate` for the full calendar year.
+The converter rejects multiple statements, conflicting account IDs, non-EUR base
 currencies and cash settlements outside the tax year. Include both Open Positions
 and Cash Transactions even if one is empty: a missing section cannot be
 distinguished from an incomplete export.
@@ -110,7 +113,8 @@ python convert.py tests/fixtures/dividend_accruals.xml output.xml
   payments, so it is preserved in payment annotations with a warning.
 - **Strict fail-fast validation:** Rather than silently dropping data, the
   converter stops with an error on open positions without an ISIN (e.g. options
-  or futures), bond interest, `871(m) Withholding`, dividends without an ISIN,
-  or missing/conflicting dividend accrual records.
+  or futures), bond interest, `871(m) Withholding`, dividends or identifiable
+  security withholding without an ISIN, or missing/conflicting dividend accrual
+  records.
 - **Unmatched Swiss withholding:** Emits a warning so you can confirm the
   A/B revenue classification manually.

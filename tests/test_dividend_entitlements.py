@@ -109,6 +109,138 @@ def test_split_dividend_and_pil_use_one_entitlement(entitlement_data):
 
 
 @pytest.mark.parametrize(
+    "missing",
+    [
+        {"ex_date": None},
+        {"action_id": ""},
+        {"action_id": "", "conid": "", "ex_date": None},
+    ],
+)
+def test_split_dividend_and_pil_with_missing_optional_metadata_succeed_once(
+    entitlement_data, missing
+):
+    dividend = entitlement_data.cash_transactions[0]
+    entitlement_data.cash_transactions[0] = replace(dividend, amount=25)
+    entitlement_data.cash_transactions[1] = replace(
+        entitlement_data.cash_transactions[1], action_id="", conid="", ex_date=None
+    )
+    entitlement_data.cash_transactions.append(
+        replace(dividend, amount=15, tx_type="Payment In Lieu Of Dividends", **missing)
+    )
+
+    root = build(entitlement_data)
+
+    payments = _payments(root)
+    assert len(payments) == 2  # single combined payout plus later refund
+    assert payments[0].get("amount") == "40.00"
+    assert payments[0].get("quantity") == "10.002"
+    assert payments[0].get("exDate") == "2025-06-01"
+    assert payments[0].get("lumpSumTaxCreditAmount") == _chf(6 * 0.85 / 1.07)
+    assert payments[0].get("name") is None
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        {"ex_date": None},
+        {"action_id": ""},
+        {"action_id": "", "conid": "", "ex_date": None},
+    ],
+)
+def test_duplicate_payment_missing_optional_metadata_fails_gross_validation(
+    entitlement_data, missing
+):
+    dividend = entitlement_data.cash_transactions[0]
+    entitlement_data.cash_transactions.append(replace(dividend, **missing))
+
+    with pytest.raises(ValueError, match="gross amount does not match"):
+        build(entitlement_data)
+
+
+def test_split_payment_with_missing_metadata_stays_ambiguous_with_multiple_accruals(
+    entitlement_data,
+):
+    dividend = entitlement_data.cash_transactions[0]
+    entitlement_data.cash_transactions[0] = replace(dividend, amount=25)
+    entitlement_data.cash_transactions.append(
+        replace(
+            dividend,
+            amount=15,
+            tx_type="Payment In Lieu Of Dividends",
+            action_id="",
+            conid="",
+            ex_date=None,
+        )
+    )
+    entitlement_data.dividend_accruals.append(
+        replace(
+            entitlement_data.dividend_accruals[0],
+            action_id="2002",
+            gross_amount=Decimal(10),
+        )
+    )
+
+    with pytest.raises(ValueError, match="Ambiguous dividend entitlement"):
+        build(entitlement_data)
+
+
+def test_swiss_split_dividend_and_pil_preserve_single_revenue_a_withholding_link(
+    entitlement_data, recwarn
+):
+    data = _swiss(entitlement_data)
+    dividend = data.cash_transactions[0]
+    data.cash_transactions[0] = replace(dividend, amount=25)
+    data.cash_transactions[1] = replace(
+        data.cash_transactions[1], action_id="", conid="", ex_date=None
+    )
+    data.cash_transactions.append(
+        replace(
+            dividend,
+            amount=15,
+            tx_type="Payment In Lieu Of Dividends",
+            action_id="",
+            conid="",
+            ex_date=None,
+        )
+    )
+
+    root = build(data)
+
+    payments = _payments(root)
+    assert len(payments) == 2
+    assert payments[0].get("amount") == "40.00"
+    assert payments[0].get("grossRevenueA") != "0.00"
+    assert payments[0].get("grossRevenueB") == "0.00"
+    assert payments[0].get("withHoldingTaxClaim") == _chf(6 * 0.85 / 1.07)
+    assert not recwarn
+
+
+def test_split_reversal_with_missing_ex_date_reconciles_to_original_entitlement(
+    entitlement_data,
+):
+    dividend = entitlement_data.cash_transactions[0]
+    entitlement_data.cash_transactions.extend(
+        [
+            replace(dividend, amount=-25, settle_date=date(2025, 9, 1)),
+            replace(
+                dividend,
+                amount=-15,
+                tx_type="Payment In Lieu Of Dividends",
+                settle_date=date(2025, 9, 1),
+                ex_date=None,
+            ),
+        ]
+    )
+
+    root = build(entitlement_data)
+
+    reversal = _payments(root)[1]
+    assert reversal.get("amount") == "-40.00"
+    assert reversal.get("quantity") == "10.002"
+    assert reversal.get("exDate") == "2025-06-01"
+
+
+@pytest.mark.parametrize(
     "missing", [{"ex_date": None}, {"action_id": ""}, {"ex_date": None, "conid": ""}]
 )
 def test_withholding_missing_an_identifier_stays_on_its_dividend(

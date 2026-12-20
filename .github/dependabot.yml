@@ -32,8 +32,10 @@ updates:
       default-days: 7
     allow:
       - dependency-name: "black"
+      - dependency-name: "pymupdf"
       - dependency-name: "pytest"
       - dependency-name: "ruff"
+      - dependency-name: "zxing-cpp"
     commit-message:
       prefix: "chore"
       include: "scope"
@@ -43,5 +45,7 @@ updates:
       dev-tools:
         patterns:
           - "black"
+          - "pymupdf"
           - "pytest"
           - "ruff"
+          - "zxing-cpp"

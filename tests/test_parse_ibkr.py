@@ -122,6 +122,10 @@ def _parse_statement(
     *,
     currency: str = "EUR",
     include_empty_sections: bool = True,
+    from_date: str | None = "01/01/2025",
+    to_date: str | None = "31/12/2025",
+    statement_account_id: str | None = None,
+    account_id: str | None = "U1",
 ):
     sections = body
     if include_empty_sections:
@@ -129,13 +133,22 @@ def _parse_statement(
             sections = "<OpenPositions/>\n" + sections
         if "<CashTransactions" not in body:
             sections = sections + "\n<CashTransactions/>"
-    xml = f"""<FlexQueryResponse><FlexStatements>
-      <FlexStatement fromDate="01/01/2025" toDate="31/12/2025">
-      <AccountInformation accountId="U1" name="A B" state="CH-ZH" currency="{currency}"/>
+    xml = ET.fromstring(f"""<FlexQueryResponse><FlexStatements>
+      <FlexStatement>
+      <AccountInformation name="A B" state="CH-ZH" currency="{currency}"/>
       {sections}
-    </FlexStatement></FlexStatements></FlexQueryResponse>"""
+    </FlexStatement></FlexStatements></FlexQueryResponse>""")
+    stmt = xml.find("FlexStatements/FlexStatement")
+    if statement_account_id is not None:
+        stmt.set("accountId", statement_account_id)
+    if account_id is not None:
+        stmt.find("AccountInformation").set("accountId", account_id)
+    if from_date is not None:
+        stmt.set("fromDate", from_date)
+    if to_date is not None:
+        stmt.set("toDate", to_date)
     f = tmp_path / "mini.xml"
-    f.write_text(xml, encoding="utf-8")
+    ET.ElementTree(xml).write(f, encoding="utf-8")
     return parse(str(f))
 
 
@@ -251,7 +264,8 @@ def test_invalid_cash_transaction_fields_are_rejected(
     attrs[attribute] = value
     cash_transaction = ET.Element("CashTransaction", attrs)
     cash_xml = ET.tostring(cash_transaction, encoding="unicode")
-    xml = f"""<FlexQueryResponse><FlexStatements><FlexStatement>
+    xml = f"""<FlexQueryResponse><FlexStatements>
+      <FlexStatement fromDate="01/01/2025" toDate="31/12/2025">
       <AccountInformation accountId="U1" name="A B" state="CH-ZH" currency="EUR"/>
       <OpenPositions/>
       <CashTransactions>{cash_xml}</CashTransactions>
@@ -350,3 +364,92 @@ def test_high_precision_numeric_fields_preserve_decimal_precision(tmp_path):
 
     fx_rate = parsed.fx_rates[(date(2025, 12, 31), "CHF", "EUR")]
     assert fx_rate == Decimal("1.074123456789012345")
+
+
+@pytest.mark.parametrize(
+    ("from_date", "to_date", "message"),
+    [
+        (None, "31/12/2025", r"FlexStatement\.fromDate"),
+        ("01/01/2025", None, r"FlexStatement\.toDate"),
+        ("31/12/2025", "01/01/2025", r"fromDate must not be after"),
+    ],
+)
+def test_statement_requires_explicit_valid_period_dates(
+    tmp_path, from_date, to_date, message
+):
+    with pytest.raises(ValueError, match=message):
+        _parse_statement(tmp_path, from_date=from_date, to_date=to_date)
+
+
+def test_matching_and_omitted_account_ids_are_accepted(tmp_path):
+    rows = _cash("Broker Interest Received", accountId="U1") + _cash(
+        "Withholding Tax", "-0.86", accountId=""
+    )
+    parsed = _parse_statement(
+        tmp_path,
+        f"<CashTransactions>{rows}</CashTransactions>",
+        statement_account_id="U1",
+        account_id=None,
+    )
+    assert parsed.account.account_id == "U1"
+    assert len(parsed.cash_transactions) == 2
+
+
+def test_statement_vs_account_information_account_id_mismatch_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="AccountInformation accountId 'U2'"):
+        _parse_statement(tmp_path, statement_account_id="U1", account_id="U2")
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            "<OpenPositions>"
+            + _X4.replace("<OpenPosition ", '<OpenPosition accountId="U2" ')
+            + "</OpenPositions>",
+            "OpenPosition accountId 'U2'",
+        ),
+        (
+            "<CashTransactions>"
+            + _cash("Broker Interest Received", accountId="U2")
+            + "</CashTransactions>",
+            "CashTransaction accountId 'U2'",
+        ),
+    ],
+)
+def test_row_account_id_mismatch_is_rejected(tmp_path, body, message):
+    with pytest.raises(ValueError, match=message):
+        _parse_statement(tmp_path, body)
+
+
+@pytest.mark.parametrize(
+    ("attrs", "expected_label"),
+    [
+        ({"assetCategory": "STK"}, "STK"),
+        ({"conid": "123456"}, "123456"),
+        ({"actionID": "1001"}, "1001"),
+        ({"symbol": "AAPL"}, "AAPL"),
+        ({"exDate": "01/06/2025"}, "01/06/2025"),
+        ({"subCategory": "ETF"}, "ETF"),
+        ({"cusip": "037833100"}, "037833100"),
+    ],
+)
+def test_security_withholding_without_isin_is_rejected(tmp_path, attrs, expected_label):
+    rows = _cash("Withholding Tax", "-1.50", **attrs)
+    with pytest.raises(
+        ValueError,
+        match=f"Withholding Tax for '{expected_label}' has no ISIN",
+    ):
+        _parse_statement(tmp_path, f"<CashTransactions>{rows}</CashTransactions>")
+
+
+def test_cash_withholding_without_security_metadata_is_accepted(tmp_path):
+    rows = _cash("Withholding Tax", "-0.86", model="MODEL0000") + _cash(
+        "Withholding Tax", "0.86", assetCategory="CASH"
+    )
+    parsed = _parse_statement(tmp_path, f"<CashTransactions>{rows}</CashTransactions>")
+    assert [tx.amount for tx in parsed.cash_transactions] == [
+        Decimal("-0.86"),
+        Decimal("0.86"),
+    ]
+    assert all(tx.isin == "" for tx in parsed.cash_transactions)

@@ -144,7 +144,7 @@ def _parse_account(elem) -> AccountInfo:
     )
 
 
-def _parse_positions(stmt, period_to: date | None = None) -> list[OpenPosition]:
+def _parse_positions(stmt, period_to: date) -> list[OpenPosition]:
     rows = stmt.findall("OpenPositions/OpenPosition")
     # LOT rows repeat their SUMMARY row; without SUMMARY rows holdings would vanish.
     summaries = [op for op in rows if op.get("levelOfDetail") == "SUMMARY"]
@@ -157,13 +157,10 @@ def _parse_positions(stmt, period_to: date | None = None) -> list[OpenPosition]:
     skipped_dates = set()
     for op in summaries:
         report_date = _required_date(op.get("reportDate"), "OpenPosition.reportDate")
-        if period_to is not None and report_date != period_to:
+        if report_date != period_to:
             skipped_dates.add(report_date)
             continue
-        if period_to is None and (report_date.month != 12 or report_date.day != 31):
-            skipped_dates.add(report_date)
-            continue
-        isin = op.get("isin", "")
+        isin = (op.get("isin") or "").strip()
         if not isin:
             raise ValueError(
                 f"Open position {op.get('symbol', '')!r} "
@@ -229,6 +226,37 @@ _IGNORED_TYPES = {
 }
 
 
+# Attributes populated on security cash flows but empty on cash-interest WHT.
+_SECURITY_CASH_ATTRS = (
+    "subCategory",
+    "symbol",
+    "conid",
+    "securityID",
+    "securityIDType",
+    "cusip",
+    "figi",
+    "listingExchange",
+    "underlyingConid",
+    "underlyingSymbol",
+    "underlyingSecurityID",
+    "underlyingListingExchange",
+    "issuer",
+    "issuerCountryCode",
+    "exDate",
+    "actionID",
+    "dividendType",
+)
+
+
+def _withholding_security(ct: ET.Element) -> str:
+    """Return a security identifier if this cannot be cash-interest withholding."""
+    for attr in _SECURITY_CASH_ATTRS:
+        if value := ct.get(attr, "").strip():
+            return value
+    category = ct.get("assetCategory", "").strip()
+    return "" if category.upper() == "CASH" else category
+
+
 def _parse_cash_transactions(stmt) -> list[CashTransaction]:
     rows = stmt.findall("CashTransactions/CashTransaction")
     # SUMMARY rows aggregate DETAIL rows; counting both would double the income.
@@ -252,11 +280,13 @@ def _parse_cash_transactions(stmt) -> list[CashTransaction]:
         if tx_type not in _INCOME_TYPES:
             unknown_types.add(tx_type)
             continue
-        if tx_type in ("Dividends", "Payment In Lieu Of Dividends") and not ct.get(
-            "isin"
+        isin = (ct.get("isin") or "").strip()
+        security = _withholding_security(ct) if tx_type == "Withholding Tax" else ""
+        if not isin and (
+            security or tx_type in ("Dividends", "Payment In Lieu Of Dividends")
         ):
             raise ValueError(
-                f"{tx_type} for {ct.get('symbol', '')!r} has no ISIN and cannot be "
+                f"{tx_type} for {security or ct.get('symbol', '')!r} has no ISIN and cannot be "
                 "attributed to a security."
             )
         settle = ct.get("settleDate", "") or ct.get("dateTime", "")
@@ -270,7 +300,7 @@ def _parse_cash_transactions(stmt) -> list[CashTransaction]:
                 amount=_required_decimal(ct.get("amount"), "CashTransaction.amount"),
                 tx_type=tx_type,
                 description=ct.get("description", ""),
-                isin=ct.get("isin", ""),
+                isin=isin,
                 symbol=ct.get("symbol", ""),
                 asset_category=ct.get("assetCategory", ""),
                 sub_category=ct.get("subCategory", ""),
@@ -290,12 +320,10 @@ def _parse_cash_transactions(stmt) -> list[CashTransaction]:
     return txs
 
 
-def _parse_dividend_accruals(stmt, account_id: str) -> list[DividendAccrual]:
+def _parse_dividend_accruals(stmt) -> list[DividendAccrual]:
     accruals = []
     for elem in stmt.findall("ChangeInDividendAccruals/ChangeInDividendAccrual"):
-        if elem.get("accountId", account_id) != account_id:
-            raise ValueError("Dividend accrual account does not match the statement")
-        isin = elem.get("isin", "")
+        isin = (elem.get("isin") or "").strip()
         currency = elem.get("currency", "")
         if not isin or not currency:
             raise ValueError("Dividend accruals require ISIN and currency")
@@ -342,6 +370,27 @@ def _parse_fx_rates(stmt) -> dict[tuple[date, str, str], Decimal | float]:
     return rates
 
 
+def _statement_account_id(stmt: ET.Element) -> str:
+    account_id = stmt.get("accountId", "").strip()
+    for path in (
+        "AccountInformation",
+        "OpenPositions/OpenPosition",
+        "CashTransactions/CashTransaction",
+        "ChangeInDividendAccruals/ChangeInDividendAccrual",
+    ):
+        for elem in stmt.iterfind(path):
+            row_id = elem.get("accountId", "").strip()
+            if not row_id:
+                continue
+            if account_id and row_id != account_id:
+                raise ValueError(
+                    f"{elem.tag} accountId {row_id!r} does not match "
+                    f"statement account {account_id!r}"
+                )
+            account_id = row_id
+    return account_id
+
+
 def parse(xml_path: str) -> IBKRData:
     tree = ET.parse(xml_path)
     root = tree.getroot()
@@ -355,12 +404,17 @@ def parse(xml_path: str) -> IBKRData:
         )
     stmt = statements[0]
 
-    period_from = _optional_date(stmt.get("fromDate"), "FlexStatement.fromDate")
-    period_to = _optional_date(stmt.get("toDate"), "FlexStatement.toDate")
+    period_from = _required_date(stmt.get("fromDate"), "FlexStatement.fromDate")
+    period_to = _required_date(stmt.get("toDate"), "FlexStatement.toDate")
+    if period_from > period_to:
+        raise ValueError(
+            "FlexStatement.fromDate must not be after FlexStatement.toDate"
+        )
     account_elem = stmt.find("AccountInformation")
     if account_elem is None:
         raise ValueError("No AccountInformation found in FlexStatement")
     account = _parse_account(account_elem)
+    account.account_id = _statement_account_id(stmt)
     if account.base_currency != "EUR":
         raise ValueError(
             f"Account base currency {account.base_currency!r} is not supported; "
@@ -384,5 +438,5 @@ def parse(xml_path: str) -> IBKRData:
         fx_rates=_parse_fx_rates(stmt),
         period_from=period_from,
         period_to=period_to,
-        dividend_accruals=_parse_dividend_accruals(stmt, account.account_id),
+        dividend_accruals=_parse_dividend_accruals(stmt),
     )
